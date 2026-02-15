@@ -1,0 +1,28 @@
+version: '3.8'
+
+services:
+  core:
+    build:
+      context: .
+    ports:
+      - "3000:3000"
+    environment:
+      - DATABASE_URL=file:../data/db.sqlite
+    networks:
+      - overwatch-net
+
+  hub:
+    build:
+      context: ../overwatch-agents
+    ports:
+      - "4000:4000"
+    environment:
+      - CORE_URL=http://core:3000
+    depends_on:
+      - core
+    networks:
+      - overwatch-net
+
+networks:
+  overwatch-net:
+    driver: bridge

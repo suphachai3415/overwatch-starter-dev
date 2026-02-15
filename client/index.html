@@ -132,13 +132,40 @@
             }
         }
 
-        .incident-card {
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-        }
-
         .incident-card:hover {
             background-color: rgba(255, 255, 255, 0.05);
             transform: translateX(4px);
+        }
+
+        /* DEFCON-1 Mode Styles */
+        body.mode-defcon-1 {
+            background-color: #3e0000 !important;
+            animation: defcon-pulse 2s infinite;
+        }
+
+        @keyframes defcon-pulse {
+            0% {
+                background-color: #200000;
+            }
+
+            50% {
+                background-color: #5a0000;
+            }
+
+            100% {
+                background-color: #200000;
+            }
+        }
+
+        .mode-defcon-1 header,
+        .mode-defcon-1 aside,
+        .mode-defcon-1 .hud-element,
+        .mode-defcon-1 #emergency-banner {
+            display: none !important;
+        }
+
+        .mode-defcon-1 #map {
+            filter: invert(1) hue-rotate(180deg) brightness(0.8) contrast(1.5) saturate(2);
         }
     </style>
 </head>
@@ -205,7 +232,7 @@
             <div id="map"></div>
 
             <!-- HUD Elements -->
-            <div class="absolute top-6 right-6 z-[1000] flex flex-col gap-3">
+            <div class="absolute top-6 right-6 z-[1000] flex flex-col gap-3 hud-element">
                 <div class="glass-panel p-4 rounded-sm border-white/5 min-w-[180px]">
                     <div class="flex items-center justify-between mb-2">
                         <span class="text-[9px] font-tactical text-white/40 tracking-widest">SECTOR</span>
@@ -216,7 +243,7 @@
             </div>
 
             <!-- Coordinate HUD -->
-            <div class="absolute bottom-6 left-6 z-[1000]">
+            <div class="absolute bottom-6 left-6 z-[1000] hud-element">
                 <div class="glass-panel px-4 py-2 rounded-sm border-white/5 flex items-center gap-3">
                     <div class="h-2 w-2 bg-cyber-accent rounded-full animate-pulse"></div>
                     <span id="coords-hud" class="font-tactical text-[10px] text-white/60 tracking-tighter">GRID: 13.756°
@@ -230,13 +257,15 @@
         // --- Initialization ---
         const map = L.map('map', {
             zoomControl: false,
-            attributionControl: false
+            attributionControl: false,
+            closePopupOnClick: false // ป้องกันการปิด Popup เมื่อคลิกที่แผนที่
         }).setView([13.7563, 100.5018], 13);
 
         const SIAM_COORDS = [13.7456, 100.5341];
         let lastIncidentCoords = null;
         let rescuePathLayer = null;
         let isEmergencyMode = false;
+        let activeEmergencies = 0; // DEFCON Counter
 
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
 
@@ -246,6 +275,26 @@
         const statusDot = document.getElementById('connection-dot');
         const overrideBtn = document.getElementById('override-btn');
         const bannerEl = document.getElementById('emergency-banner');
+
+        // --- Data Persistence Flow ---
+        async function fetchInitialData() {
+            try {
+                const response = await fetch('http://localhost:3000/incidents');
+                const incidents = await response.json();
+                if (Array.isArray(incidents)) {
+                    // เรียงจากใหม่ไปเก่า
+                    incidents.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+                    incidents.forEach(incident => {
+                        addIncidentToUI(incident);
+                        addMarkerToMap(incident, false); // false = ไม่ต้อง pan หรือ flash สำหรับของเก่า
+                    });
+                }
+            } catch (error) {
+                console.error('Failed to fetch initial data:', error);
+            }
+        }
+
+        fetchInitialData();
 
         // --- Socket Events ---
         socket.on('connect', () => {
@@ -321,7 +370,7 @@
             incidentList.prepend(card);
         }
 
-        function addMarkerToMap(incident) {
+        function addMarkerToMap(incident, shouldEffects = true) {
             const isHigh = incident.priority === 'HIGH';
 
             const markerIcon = L.divIcon({
@@ -336,7 +385,8 @@
             const popupContent = `
                 <div class="glass-panel p-3 rounded shadow-2xl border-white/20 text-white min-w-[200px]">
                     <div class="text-[9px] font-tactical text-cyber-accent mb-2 tracking-[0.2em] border-b border-white/10 pb-1">${incident.type}</div>
-                    <div class="text-[11px] leading-relaxed mb-2">${incident.text}</div>
+                    <div class="text-[11px] leading-relaxed mb-1">${incident.text}</div>
+                    <video src='https://www.w3schools.com/html/mov_bbb.mp4' autoplay loop muted style='width: 100%; margin-top: 10px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1);'></video>
                     <div class="flex justify-between items-center mt-3">
                         <span class="text-[8px] text-white/40">LAT: ${incident.latitude.toFixed(4)}</span>
                         <span class="text-[8px] text-white/40">LNG: ${incident.longitude.toFixed(4)}</span>
@@ -345,14 +395,56 @@
             `;
 
             marker.bindPopup(popupContent, {
-                closeButton: false,
+                closeButton: true,
+                autoClose: false,
                 className: 'cyber-popup',
                 offset: [0, -10]
             });
 
-            if (isHigh) {
+            if (isHigh && shouldEffects) {
                 map.panTo([incident.latitude, incident.longitude]);
                 marker.openPopup();
+
+                // 1. เพิ่มจำนวน Emergency ที่กำลัง Active
+                activeEmergencies++;
+                updateDefconState();
+
+                // 2. สร้างวงกลมรอบพิกัด (Red, 500m radius, 0.3 opacity)
+                const alertCircle = L.circle([incident.latitude, incident.longitude], {
+                    color: 'red',
+                    fillColor: 'red',
+                    fillOpacity: 0.3,
+                    radius: 500,
+                    weight: 2
+                }).addTo(map);
+
+                // 3. เอฟเฟกต์กระพริบ (Flashing effect)
+                let visible = true;
+                const flashInterval = setInterval(() => {
+                    visible = !visible;
+                    alertCircle.setStyle({
+                        fillOpacity: visible ? 0.3 : 0.05,
+                        opacity: visible ? 1 : 0.2
+                    });
+                }, 500);
+
+                // 4. หายไปเองเมื่อผ่านไป 5 นาที (300,000ms)
+                setTimeout(() => {
+                    clearInterval(flashInterval);
+                    map.removeLayer(alertCircle);
+
+                    // ลดจำนวน Emergency เมื่อสลายตัว
+                    activeEmergencies = Math.max(0, activeEmergencies - 1);
+                    updateDefconState();
+                }, 300000);
+            }
+        }
+
+        function updateDefconState() {
+            if (activeEmergencies >= 3) {
+                document.body.classList.add('mode-defcon-1');
+            } else {
+                document.body.classList.remove('mode-defcon-1');
             }
         }
 

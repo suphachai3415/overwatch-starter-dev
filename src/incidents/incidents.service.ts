@@ -30,17 +30,43 @@ export class IncidentsService {
         });
         const saved = await this.incidentsRepository.save(incident);
         this.eventsGateway.emitNewIncident(saved);
+
+        // Logic สำหรับการ Dispatch ไปยัง Agent Hub / Dispatch Server
+        if (saved.priority === 'HIGH') {
+            this.dispatchHighPriorityIncident(saved);
+        }
+
         return saved;
+    }
+
+    private dispatchHighPriorityIncident(incident: Incident): void {
+        const axios = require('axios');
+        const dispatchUrl = 'http://localhost:4000/dispatch';
+        const payload = {
+            ...incident,
+            timestamp: new Date()
+        };
+
+        console.log(`[Overwatch Core] HIGH Priority detected. Dispatching to ${dispatchUrl}...`);
+
+        // Fire and Forget
+        axios.post(dispatchUrl, payload)
+            .then((response: any) => {
+                console.log(`[Overwatch Core] Dispatch successful:`, response.data);
+            })
+            .catch((error: any) => {
+                console.error(`[Overwatch Core] Dispatch failed:`, error.message);
+            });
     }
 
     analyzeThreat(text: string): { type: string; priority: string } {
         if (!text) {
             return { type: 'UNCLEAR', priority: 'LOW' };
         }
-        const highRisk = ['ไฟ', 'ระเบิด', 'ชน', 'ตาย'];
-        const lowRisk = ['รถติด', 'น้ำท่วม'];
+        const highRisk = ['ไฟ', 'ระเบิด', 'ชน', 'ตาย', 'fire', 'bomb', 'crash', 'dead', 'emergency'];
+        const lowRisk = ['รถติด', 'น้ำท่วม', 'traffic', 'flood'];
 
-        if (highRisk.some((word) => text.includes(word))) {
+        if (highRisk.some((word) => text.toLowerCase().includes(word))) {
             return { type: 'ACCIDENT', priority: 'HIGH' };
         }
 
